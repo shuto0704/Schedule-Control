@@ -1,0 +1,9 @@
+{
+  "name": "shift-pages",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test tests/sql.test.js tests/logic.test.js",
+    "test:e2e": "python3 tests/e2e/run.py" },
+  "devDependencies": { "@electric-sql/pglite": "^0.3.0" }
+}
