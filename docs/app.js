@@ -90,20 +90,23 @@ const currentPage = () => {
 async function render() {
   if (!configured) return renderSetup();
   if (!state.me) return renderLogin();
+  if (!state.me.workspace) return renderWorkspaceGate();
   if (!state.me.active) return renderPending();
   const page = currentPage();
   const tabs = (isAdmin() ? PAGES_ADMIN : PAGES_STAFF)
     .map(([k, label]) => `<a href="#/${k}" class="${page === k ? 'on' : ''}">${label}</a>`).join('');
   $('#app').innerHTML = `
     <header class="top"><div class="top-in">
-      <span class="brand">🗓 シフト管理</span>
+      <span class="brand">🗓</span>
+      <select id="ws-switch" class="ws-switch" aria-label="場所を切り替え">${wsOptions()}</select>
       <nav class="tabs" aria-label="メニュー">${tabs}</nav>
       <span class="spacer"></span>
       <a href="#/account" class="small ${page === 'account' ? 'sat' : 'muted'}" style="text-decoration:none">${esc(state.me.name)}${isAdmin() ? '(管理者)' : ''}</a>
       <button class="btn sm" id="logout">ログアウト</button>
     </div></header>
     <main id="main"><div class="muted">読み込み中…</div></main>`;
-  $('#logout').onclick = async () => { await api('/logout', { method: 'POST', body: {} }).catch(() => {}); state.me = null; render(); };
+  $('#logout').onclick = logout;
+  $('#ws-switch').onchange = onWsSwitch;
   const main = $('#main');
   state.main = main;
   try { await pages[page](main); } catch (e) { main.innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
@@ -116,14 +119,87 @@ function renderSetup() {
     <p>Supabaseの接続設定がまだ済んでいません。</p><p class="small muted"><code>docs/config.js</code> に Supabase の Project URL と anon キーを設定してください。手順はREADMEにあります。</p></div></div>`;
 }
 
+async function logout() {
+  await api('/logout', { method: 'POST', body: {} }).catch(() => {});
+  state.me = null; state.users = []; state.reqs = []; state.sch = null; render();
+}
+
+/* ============ 場所(サークル・バイト先など)の切り替え・作成・参加 ============ */
+function wsOptions() {
+  const cur = state.me.workspace?.id;
+  const list = state.me.workspaces || [];
+  return list.map((w) => `<option value="${esc(w.id)}"${w.id === cur ? ' selected' : ''}>${esc(w.name)}${w.active ? '' : '(承認待ち)'}</option>`).join('')
+    + '<option value="__add">＋ 場所を追加・参加…</option>';
+}
+
+// 場所を切り替えると、画面のデータはすべてその場所のものに入れ替わる
+async function switchWorkspace(id) {
+  const r = await api('/workspaces/switch', { method: 'POST', body: { id } });
+  await enterWorkspace(r.user);
+}
+async function enterWorkspace(user) {
+  state.me = user; state.users = []; state.reqs = []; state.sch = null;
+  state.avUser = null;
+  if (user.workspace && user.active) await loadCommon();
+  location.hash = '#/schedule';
+  render();
+}
+async function onWsSwitch(e) {
+  const v = e.target.value;
+  if (v === '__add') { e.target.value = state.me.workspace.id; openAddWorkspaceModal(); return; }
+  try { await switchWorkspace(v); } catch (err) { toast(err.message, true); }
+}
+
+// 「場所を作る」「招待コードで参加」の入力欄(全画面とモーダルの両方で使う)
+function workspaceFormHtml() {
+  return `<div class="card" style="margin-bottom:12px"><h3 style="margin-top:0">新しく場所を作る</h3>
+      <p class="small muted">サークル・バイト先など、シフトを管理したい場所ごとに作ります。作った人がその場所の管理者になります。</p>
+      <label class="field"><span>場所の名前(例: テニスサークル、○○カフェ)</span><input id="ws-new" maxlength="50"></label>
+      <div class="err" id="ws-new-err"></div><button class="btn primary" id="ws-create">作成する</button></div>
+    <div class="card"><h3 style="margin-top:0">招待コードで参加する</h3>
+      <p class="small muted">管理者から教えてもらったコードを入力します。参加後、管理者が承認すると使えるようになります。</p>
+      <label class="field"><span>招待コード</span><input id="ws-code" autocapitalize="characters" autocomplete="off" maxlength="30"></label>
+      <div class="err" id="ws-join-err"></div><button class="btn" id="ws-join">参加する</button></div>`;
+}
+function bindWorkspaceForm(root) {
+  $('#ws-create', root).onclick = async () => {
+    const btn = $('#ws-create', root); btn.disabled = true; $('#ws-new-err', root).textContent = '';
+    try { const r = await api('/workspaces', { method: 'POST', body: { name: $('#ws-new', root).value } }); closeModal(); toast('場所を作成しました'); await enterWorkspace(r.user); }
+    catch (e) { $('#ws-new-err', root).textContent = e.message; }
+    btn.disabled = false;
+  };
+  $('#ws-join', root).onclick = async () => {
+    const btn = $('#ws-join', root); btn.disabled = true; $('#ws-join-err', root).textContent = '';
+    try { const r = await api('/workspaces/join', { method: 'POST', body: { code: $('#ws-code', root).value } }); closeModal(); toast('参加しました。管理者の承認をお待ちください'); await enterWorkspace(r.user); }
+    catch (e) { $('#ws-join-err', root).textContent = e.message; }
+    btn.disabled = false;
+  };
+}
+function renderWorkspaceGate() {
+  $('#app').innerHTML = `<div class="login-wrap"><div class="login-card" style="max-width:460px"><h1>🗓 ようこそ、${esc(state.me.name)}さん</h1>
+    <p>まず、使う場所を選びます。場所は後からいくつでも追加でき、アカウントはそのままで切り替えられます。</p>
+    ${workspaceFormHtml()}<button class="btn" id="lo">ログアウト</button></div></div>`;
+  bindWorkspaceForm($('#app'));
+  $('#lo').onclick = logout;
+}
+function openAddWorkspaceModal() {
+  const modal = openModal(`<h2>場所を追加・参加</h2>${workspaceFormHtml()}<div class="foot"><button class="btn" data-close>閉じる</button></div>`);
+  bindWorkspaceForm(modal);
+}
+
 function renderPending() {
+  const ws = state.me.workspace;
   $('#app').innerHTML = `<div class="login-wrap"><div class="login-card"><h1>🗓 承認待ちです</h1>
-    <p>${esc(state.me.name)}さんの登録を受け付けました。管理者が承認すると、シフトの確認や希望シフトの提出ができるようになります。</p>
-    <p class="small muted">承認されたら、下のボタンで再読み込みしてください。</p>
+    <p>「${esc(ws.name)}」への参加を受け付けました。この場所の管理者が承認すると、シフトの確認や希望シフトの提出ができるようになります。</p>
+    <p class="small muted">承認されたら、下のボタンで確認してください。</p>
     <button class="btn primary" id="reload">承認されたか確認する</button>
+    ${state.me.workspaces.length > 1 ? `<label class="field" style="margin-top:12px"><span>他の場所に切り替える</span><select id="ws-switch" class="ws-switch">${wsOptions()}</select></label>` : ''}
+    <button class="btn" id="add" style="margin-top:8px">別の場所を追加・参加する</button>
     <button class="btn" id="lo" style="margin-top:8px">ログアウト</button></div></div>`;
-  $('#reload').onclick = async () => { const { user } = await api('/me'); state.me = user; if (user?.active) await loadCommon(); render(); };
-  $('#lo').onclick = async () => { await api('/logout', { method: 'POST', body: {} }).catch(() => {}); state.me = null; render(); };
+  $('#reload').onclick = async () => { const { user } = await api('/me'); await enterWorkspace(user); };
+  if ($('#ws-switch')) $('#ws-switch').onchange = onWsSwitch;
+  $('#add').onclick = openAddWorkspaceModal;
+  $('#lo').onclick = logout;
 }
 
 function renderLogin(mode = 'login') {
@@ -140,7 +216,7 @@ function renderLogin(mode = 'login') {
       <button class="btn primary">${reg ? '登録する' : rst ? '再設定メールを送る' : 'ログイン'}</button>
       ${mode === 'login' ? '<p class="small" style="margin:12px 0 0"><a href="#" id="forgot">パスワードを忘れた方</a></p>' : ''}
       ${rst ? '<p class="small" style="margin:12px 0 0"><a href="#" id="back">ログインに戻る</a></p>' : ''}
-      ${reg ? '<p class="small muted">登録後、管理者の承認を受けると利用できます。</p>' : ''}
+      ${reg ? '<p class="small muted">登録後、「場所」を新しく作るか、管理者からもらった招待コードで参加します。</p>' : ''}
     </form></div>`;
   $$('[data-mode]').forEach((b) => (b.onclick = () => renderLogin(b.dataset.mode)));
   if ($('#forgot')) $('#forgot').onclick = (e) => { e.preventDefault(); renderLogin('reset'); };
@@ -169,7 +245,7 @@ function renderLogin(mode = 'login') {
 
 async function afterLogin(user) {
   state.me = user;
-  if (user.active) await loadCommon();
+  if (user.workspace && user.active) await loadCommon();
   if (!location.hash || location.hash === '#/') location.hash = '#/schedule';
   render();
 }
@@ -586,14 +662,16 @@ async function pageSummary(main) {
 async function pageStaff(main) {
   await loadCommon();
   main.innerHTML = `<div class="toolbar"><h2 style="margin:0">スタッフ一覧</h2></div>
-    <div class="card small" style="background:#f4f8ff"><b>スタッフの追加方法:</b> スタッフにこのページのURLを共有し、ログイン画面の「新規登録」から自分で登録してもらいます。
-      登録された人は下の一覧に「承認待ち」で表示されるので、「編集」で時給などを設定し、「有効」にチェックして保存すると利用できるようになります。</div>
+    <div class="card small" style="background:#f4f8ff"><b>スタッフの追加方法:</b> スタッフにアプリのURLと、この場所の<b>招待コード <code id="code-show" style="font-size:1.05em">${esc(state.me.workspace.code || '')}</code></b> を伝えます。
+      スタッフは新規登録(登録済みならログイン)のあと「招待コードで参加する」にコードを入力します。
+      参加した人は下の一覧に「承認待ち」で表示されるので、「編集」で時給などを設定し、「有効」にチェックして保存すると利用できるようになります。
+      コードが他の人に知られた場合は、アカウントページから作り直せます。</div>
     <div class="card" style="padding:0;overflow:auto"><table class="tbl"><thead><tr><th>名前</th><th>メール</th><th>権限</th><th class="num">時給</th><th class="num">週の上限</th><th>シフト表</th><th>状態</th><th></th></tr></thead><tbody>
     ${state.users.map((u) => `<tr><td>${esc(u.name)}</td><td class="small">${esc(u.email)}</td><td><span class="pill ${u.role === 'admin' ? 'admin' : ''}">${u.role === 'admin' ? '管理者' : 'スタッフ'}</span></td>
       <td class="num">${u.role === 'admin' && !u.hourly_wage ? '-' : yen(u.hourly_wage)}</td><td class="num">${u.max_hours_week ? u.max_hours_week + 'h' : '-'}</td>
       <td>${u.in_shift ? '表示' : '<span class="muted">非表示</span>'}</td><td>${u.active ? '有効' : '<span class="pill off">承認待ち・無効</span>'}</td>
       <td class="right"><button class="btn sm ${!u.active ? 'primary' : ''}" data-edit="${u.id}">${!u.active ? '承認・編集' : '編集'}</button></td></tr>`).join('')}</tbody></table></div>
-    <p class="small muted">退職したスタッフは「有効」をオフにすると、過去のシフト・集計を残したままログインできなくなります。パスワードを忘れた場合は、本人がログイン画面の「パスワードを忘れた方」から再設定できます。</p>`;
+    <p class="small muted">退職したスタッフは「有効」をオフにすると、過去のシフト・集計を残したままログインできなくなります。パスワードは、本人がログイン画面の「パスワードを忘れた方」から再設定できます。</p>`;
   $$('[data-edit]', main).forEach((b) => (b.onclick = () => openStaffModal(state.users.find((u) => u.id === b.dataset.edit))));
 }
 
@@ -621,11 +699,32 @@ function openStaffModal(u) {
 
 /* ============ アカウント ============ */
 async function pageAccount(main) {
-  main.innerHTML = `<div class="card" style="max-width:420px"><h2>パスワードの変更</h2>
+  const ws = state.me.workspace;
+  const wsCard = isAdmin() ? `<div class="card" style="max-width:420px"><h2>この場所の設定</h2>
+    <label class="field"><span>場所の名前</span><input id="w-name" value="${esc(ws.name)}" maxlength="50"></label>
+    <div class="err" id="w-err"></div><button class="btn" id="w-save">名前を変更</button>
+    <hr style="margin:16px 0;border:0;border-top:1px solid #e3e8ef">
+    <div class="small muted">招待コード(スタッフに伝えるコード)</div>
+    <div style="font-size:1.5em;font-weight:700;letter-spacing:.12em;margin:6px 0" id="w-code">${esc(ws.code || '')}</div>
+    <button class="btn sm" id="w-copy">コピー</button> <button class="btn sm" id="w-rot">コードを作り直す</button>
+    <p class="small muted">作り直すと、古いコードでは参加できなくなります(すでに参加した人はそのままです)。</p></div>` : '';
+  main.innerHTML = `${wsCard}<div class="card" style="max-width:420px"><h2>パスワードの変更</h2>
     <p class="muted small">メール: ${esc(state.me.email)}</p>
     <label class="field"><span>現在のパスワード</span><input id="p0" type="password" autocomplete="current-password"></label>
     <label class="field"><span>新しいパスワード(8文字以上)</span><input id="p1" type="password" autocomplete="new-password"></label>
     <div class="err" id="pe"></div><button class="btn primary" id="psave">変更する</button></div>`;
+  if (isAdmin()) {
+    $('#w-save', main).onclick = async () => {
+      try { const r = await api('/workspaces/current', { method: 'PUT', body: { name: $('#w-name', main).value } }); state.me = r.user; toast('場所の名前を変更しました'); render(); }
+      catch (e) { $('#w-err', main).textContent = e.message; }
+    };
+    $('#w-copy', main).onclick = async () => { try { await navigator.clipboard.writeText(ws.code || ''); toast('コピーしました'); } catch { toast('コピーできませんでした。手で選択してください', true); } };
+    $('#w-rot', main).onclick = guard(async () => {
+      if (!confirm('招待コードを作り直しますか?古いコードは使えなくなります。')) return;
+      const r = await api('/workspaces/current/code', { method: 'POST', body: {} });
+      state.me.workspace.code = r.code; $('#w-code', main).textContent = r.code; toast('新しいコードにしました');
+    });
+  }
   $('#psave', main).onclick = async () => {
     try {
       await api('/password', { method: 'POST', body: { current: $('#p0', main).value, next: $('#p1', main).value } });
@@ -642,7 +741,7 @@ const pages = { schedule: pageSchedule, availability: pageAvailability, requirem
     try {
       const { user } = await api('/me');
       state.me = user;
-      if (user?.active) await loadCommon();
+      if (user?.workspace && user.active) await loadCommon();
     } catch { /* 未ログイン */ }
   }
   await render();
