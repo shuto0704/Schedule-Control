@@ -150,3 +150,7 @@ tfoot td, tfoot th { background: #fafbfd; font-size: 12px; padding: 3px 2px; }
 }
 .print-title { display: none; }
 @media print { .print-title { display: block; font-size: 18px; font-weight: 700; margin-bottom: 8px; } }
+
+/* 場所(サークル・バイト先など)の切り替え */
+.ws-switch { font: inherit; font-weight: 700; padding: 6px 8px; border: 1px solid #cfd8e6; border-radius: 8px; background: #fff; max-width: 200px; }
+@media (max-width: 640px) { .ws-switch { max-width: 130px; font-size: 14px; } }
