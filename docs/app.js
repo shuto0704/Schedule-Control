@@ -548,8 +548,13 @@ function openShiftModal(uid, date) {
   const draw = () => {
     const mine = state.sch.shifts.filter((s) => s.user_id === uid && s.date === date);
     const a = state.sch.av.get(`${uid}|${date}`);
-    const avText = !a ? '未入力' : a.status === 'ok' ? '出勤可' : a.status === 'ng' ? '出勤不可' : `${fmtMin(a.start_min)}〜${fmtMin(a.end_min)} なら可`;
-    body.innerHTML = `<p class="small muted">希望シフト: <b>${avText}</b>${a?.note ? ` / ${esc(a.note)}` : ''}</p>
+    body.innerHTML = `<div class="card av-edit" style="background:#f4f6fa;padding:8px 10px;margin:0 0 10px">
+        <div class="small muted">希望シフト(灰色の線で表示されます)</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px">
+          <select id="av-st" aria-label="希望の状態"><option value="none"${!a ? ' selected' : ''}>未入力</option><option value="ok"${a?.status === 'ok' ? ' selected' : ''}>○ 出勤可</option><option value="ng"${a?.status === 'ng' ? ' selected' : ''}>× 出勤不可</option><option value="time"${a?.status === 'time' ? ' selected' : ''}>◔ 時間指定</option></select>
+          <span id="av-times" class="${a?.status === 'time' ? '' : 'hide'}">${timeSelect('s', a?.start_min ?? 600)}〜${timeSelect('e', a?.end_min ?? 1080)}</span>
+          <input id="av-note" placeholder="メモ(任意)" maxlength="100" value="${esc(a?.note || '')}" style="flex:1;min-width:90px">
+          <button class="btn sm" data-act="avsave">希望を保存</button></div></div>
       ${mine.map((s) => `<div class="shift-line" data-id="${s.id}">
         ${timeSelect('s', s.start_min)}〜${timeSelect('e', s.end_min)}
         休憩<input type="number" class="brk" min="0" step="5" value="${s.break_min}" aria-label="休憩(分)">分
@@ -568,11 +573,17 @@ function openShiftModal(uid, date) {
     user_id: uid, date, start_min: Number($('.s', line).value), end_min: Number($('.e', line).value),
     break_min: $('.brk', line).value === '' ? undefined : Number($('.brk', line).value), note: $('.note', line).value,
   });
+  body.addEventListener('change', (e) => { if (e.target.id === 'av-st') $('#av-times', body).classList.toggle('hide', e.target.value !== 'time'); });
   body.addEventListener('click', guard(async (e) => {
     const preset = e.target.closest('[data-preset]');
     if (preset) { const [, s, en] = PRESETS[preset.dataset.preset]; $('#addline .s', body).value = s; $('#addline .e', body).value = en; return; }
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
+    if (btn.dataset.act === 'avsave') {
+      const st = $('#av-st', body).value;
+      await api('/availability', { method: 'PUT', body: { user_id: uid, entries: [{ date, status: st, note: $('#av-note', body).value, start_min: Number($('#av-times .s', body).value), end_min: Number($('#av-times .e', body).value) }] } });
+      toast('希望を保存しました'); await loadSchedule(); renderSchedule(state.main); draw(); return;
+    }
     const line = btn.closest('.shift-line');
     if (btn.dataset.act === 'add') await api('/shifts', { method: 'POST', body: vals(line) });
     if (btn.dataset.act === 'save') await api(`/shifts/${line.dataset.id}`, { method: 'PUT', body: vals(line) });
@@ -771,36 +782,61 @@ async function pageSummary(main) {
 /* ============ スタッフ管理 ============ */
 async function pageStaff(main) {
   await loadCommon();
-  main.innerHTML = `<div class="toolbar"><h2 style="margin:0">スタッフ一覧</h2></div>
+  main.innerHTML = `<div class="toolbar"><h2 style="margin:0">スタッフ一覧</h2><span class="spacer"></span><button class="btn primary" id="add-guest">＋ 名前だけで追加(メール不要)</button></div>
     <div class="card small" style="background:#f4f8ff"><b>スタッフの追加方法:</b> スタッフにアプリのURLと、この場所の<b>招待コード <code id="code-show" style="font-size:1.05em">${esc(state.me.workspace.code || '')}</code></b> を伝えます。
       スタッフは新規登録(登録済みならログイン)のあと「招待コードで参加する」にコードを入力します。
       参加した人は下の一覧に「承認待ち」で表示されるので、「編集」で時給などを設定し、「有効」にチェックして保存すると利用できるようになります。
-      コードが他の人に知られた場合は、アカウントページから作り直せます。</div>
+      コードが他の人に知られた場合は、アカウントページから作り直せます。<br>
+      <b>アカウントを持たない人</b>(スマホやメールを使わない人など)は、右上の「名前だけで追加」で登録できます。希望シフトは、あなたが「希望シフト」ページの「代理入力」やシフト表(日)の編集画面から入力します。</div>
     <div class="card" style="padding:0;overflow:auto"><table class="tbl"><thead><tr><th>名前</th><th>メール</th><th>権限</th><th class="num">時給</th><th class="num">週の上限</th><th>シフト表</th><th>状態</th><th></th></tr></thead><tbody>
-    ${state.users.map((u) => `<tr><td>${esc(u.name)}</td><td class="small">${esc(u.email)}</td><td><span class="pill ${u.role === 'admin' ? 'admin' : ''}">${u.role === 'admin' ? '管理者' : 'スタッフ'}</span></td>
+    ${state.users.map((u) => `<tr><td>${esc(u.name)}${u.has_account ? '' : ' <span class="pill">名前のみ</span>'}</td><td class="small">${u.has_account ? esc(u.email) : '<span class="muted">(アカウントなし)</span>'}</td><td><span class="pill ${u.role === 'admin' ? 'admin' : ''}">${u.role === 'admin' ? '管理者' : 'スタッフ'}</span></td>
       <td class="num">${u.role === 'admin' && !u.hourly_wage ? '-' : yen(u.hourly_wage)}</td><td class="num">${u.max_hours_week ? u.max_hours_week + 'h' : '-'}</td>
       <td>${u.in_shift ? '表示' : '<span class="muted">非表示</span>'}</td><td>${u.active ? '有効' : '<span class="pill off">承認待ち・無効</span>'}</td>
       <td class="right"><button class="btn sm ${!u.active ? 'primary' : ''}" data-edit="${u.id}">${!u.active ? '承認・編集' : '編集'}</button></td></tr>`).join('')}</tbody></table></div>
     <p class="small muted">退職したスタッフは「有効」をオフにすると、過去のシフト・集計を残したままログインできなくなります。パスワードは、本人がログイン画面の「パスワードを忘れた方」から再設定できます。</p>`;
   $$('[data-edit]', main).forEach((b) => (b.onclick = () => openStaffModal(state.users.find((u) => u.id === b.dataset.edit))));
+  $('#add-guest', main).onclick = openGuestModal;
+}
+
+// 名前だけのスタッフを追加(アカウント・メール不要)
+function openGuestModal() {
+  const modal = openModal(`<h2>名前だけでスタッフを追加</h2>
+    <p class="small muted">ログインしない人を登録します。希望シフトは管理者が代理で入力し、シフト表に灰色の線で表示されます。</p>
+    <label class="field"><span>名前</span><input id="g-name" maxlength="50"></label>
+    <div class="row"><label class="field" style="flex:1"><span>時給(円)</span><input id="g-wage" type="number" min="0" step="10" value="1100"></label>
+      <label class="field" style="flex:1"><span>週の上限時間(空欄=上限なし)</span><input id="g-max" type="number" min="1" max="168" step="0.5"></label></div>
+    <div class="err" id="g-err"></div>
+    <div class="foot"><button class="btn" data-close>キャンセル</button><button class="btn primary" id="g-save">追加</button></div>`);
+  $('#g-name', modal).focus();
+  $('#g-save', modal).onclick = async () => {
+    try {
+      await api('/guests', { method: 'POST', body: { name: $('#g-name', modal).value, hourly_wage: Number($('#g-wage', modal).value), max_hours_week: $('#g-max', modal).value === '' ? null : Number($('#g-max', modal).value) } });
+      closeModal(); toast('追加しました'); await loadCommon(); render();
+    } catch (e) { $('#g-err', modal).textContent = e.message; }
+  };
 }
 
 function openStaffModal(u) {
   const modal = openModal(`<h2>スタッフを編集</h2>
     <label class="field"><span>名前</span><input id="f-name" value="${esc(u.name)}" maxlength="50"></label>
-    <p class="small muted" style="margin-top:-4px">メール: ${esc(u.email)}</p>
+    <p class="small muted" style="margin-top:-4px">${u.has_account ? `メール: ${esc(u.email)}` : 'アカウントなし(名前だけで登録した人です)'}</p>
     <div class="row"><label class="field" style="flex:1"><span>時給(円)</span><input id="f-wage" type="number" min="0" step="10" value="${u.hourly_wage ?? 1100}"></label>
       <label class="field" style="flex:1"><span>週の上限時間(空欄=上限なし)</span><input id="f-max" type="number" min="1" max="168" step="0.5" value="${u.max_hours_week ?? ''}"></label></div>
-    <label class="field"><span>権限</span><select id="f-role"><option value="staff">スタッフ</option><option value="admin"${u.role === 'admin' ? ' selected' : ''}>管理者</option></select></label>
+    ${u.has_account ? `<label class="field"><span>権限</span><select id="f-role"><option value="staff">スタッフ</option><option value="admin"${u.role === 'admin' ? ' selected' : ''}>管理者</option></select></label>` : ''}
     <label class="row" style="margin-bottom:6px"><input type="checkbox" id="f-ins" ${u.in_shift ? 'checked' : ''}> シフト表に表示する・自動作成の対象にする</label>
-    <label class="row"><input type="checkbox" id="f-active" ${u.active ? 'checked' : ''}> 有効(オフにするとログイン後に何も使えなくなります)</label>
+    <label class="row"><input type="checkbox" id="f-active" ${u.active ? 'checked' : ''}> 有効(${u.has_account ? 'オフにするとログイン後に何も使えなくなります' : 'オフにするとシフト表・自動作成の対象から外れます'})</label>
     <div class="err" id="f-err"></div>
-    <div class="foot"><button class="btn" data-close>キャンセル</button><button class="btn primary" id="f-save">保存</button></div>`);
+    <div class="foot">${u.has_account ? '' : '<button class="btn danger" id="f-del" style="margin-right:auto">削除</button>'}<button class="btn" data-close>キャンセル</button><button class="btn primary" id="f-save">保存</button></div>`);
+  if (!u.has_account) $('#f-del', modal).onclick = async () => {
+    if (!confirm(`${u.name}さんを削除しますか?この人のシフトと希望シフトも全て消えます。\n(使わなくなっただけなら、削除せず「有効」をオフにしてください)`)) return;
+    try { await api(`/users/${u.id}`, { method: 'DELETE' }); closeModal(); toast('削除しました'); render(); }
+    catch (e) { $('#f-err', modal).textContent = e.message; }
+  };
   $('#f-save', modal).onclick = async () => {
     const body = {
       name: $('#f-name', modal).value, hourly_wage: Number($('#f-wage', modal).value),
       max_hours_week: $('#f-max', modal).value === '' ? null : Number($('#f-max', modal).value),
-      role: $('#f-role', modal).value, in_shift: $('#f-ins', modal).checked, active: $('#f-active', modal).checked,
+      role: $('#f-role', modal)?.value || 'staff', in_shift: $('#f-ins', modal).checked, active: $('#f-active', modal).checked,
     };
     try { await api(`/users/${u.id}`, { method: 'PUT', body }); closeModal(); toast('保存しました'); render(); }
     catch (e) { $('#f-err', modal).textContent = e.message; }
