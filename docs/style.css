@@ -154,3 +154,37 @@ tfoot td, tfoot th { background: #fafbfd; font-size: 12px; padding: 3px 2px; }
 /* 場所(サークル・バイト先など)の切り替え */
 .ws-switch { font: inherit; font-weight: 700; padding: 6px 8px; border: 1px solid #cfd8e6; border-radius: 8px; background: #fff; max-width: 200px; }
 @media (max-width: 640px) { .ws-switch { max-width: 130px; font-size: 14px; } }
+
+/* 日表示(ガントチャート風) */
+.daystrip { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; flex-wrap: wrap; }
+.day-btn { display: grid; place-items: center; line-height: 1.15; padding: 4px 10px; min-width: 52px; border: 1px solid var(--line); background: #fff; border-radius: 8px; cursor: pointer; font-weight: 700; }
+.day-btn small { font-weight: 400; color: var(--muted); font-size: 11px; }
+.day-btn.sat { color: var(--sat); } .day-btn.sun { color: var(--sun); }
+.day-btn.on { background: var(--brand); border-color: var(--brand); color: #fff; } .day-btn.on small { color: #dbe6ff; }
+.tl-wrap { max-height: calc(100vh - 230px); min-height: 260px; }
+.tl-row.head { position: sticky; top: 0; z-index: 4; background: #fafbfd; }
+.tl-row.head > .tl-name { z-index: 5; }
+.tl-foot { position: sticky; bottom: 0; z-index: 4; background: #fff; border-top: 2px solid #f0b429; box-shadow: 0 -4px 8px rgba(0,0,0,.05); }
+.tl-row.chart { height: 120px; min-height: 120px; }
+.tl-row.chart > .tl-name { align-items: flex-start; }
+.tl-grid { background-image: linear-gradient(to top, #e8ecf3 1px, transparent 1px); background-repeat: repeat; pointer-events: none; }
+.tl-col { grid-row: 1; display: flex; flex-direction: column-reverse; align-self: stretch; padding: 0 1px; border-left: 1px solid transparent; }
+.tl-col > div { width: 100%; }
+.seg-ok { background: #2f6fe4; } .seg-over { background: #f2c230; } .seg-short { background: var(--danger); }
+.tl-bar { font-weight: 600; }
+.tl-hour { font-weight: 700; color: var(--ink); }
+
+/* 日表示: 希望シフト(灰色の線)とドラッグ編集 */
+.tl-row.person { min-height: 46px; position: relative; }
+.tl-row[data-row] { cursor: crosshair; }
+.tl-row[data-row] .tl-name { cursor: default; }
+.tl-wrap { user-select: none; -webkit-user-select: none; }
+.tl-av { grid-row: 1; align-self: end; height: 9px; margin: 0 0 6px; border-radius: 5px; background: #aeb7c4; z-index: 0; pointer-events: none; }
+.tl-av.ng { background: repeating-linear-gradient(45deg, #ecb4b4, #ecb4b4 4px, #fff 4px, #fff 8px); border: 1px solid #ecb4b4; }
+.tl-bar { align-self: start; margin: 5px 1px 0; position: relative; cursor: grab; display: block; }
+.tl-bar .lbl { display: block; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.tl-bar.dim { opacity: .35; }
+.rz { position: absolute; top: 0; bottom: 0; left: 0; width: 8px; cursor: ew-resize; }
+.rz.r { left: auto; right: 0; }
+.tl-ghost { position: absolute; top: 5px; height: 24px; background: rgba(37,99,235,.55); border: 2px solid var(--brand); border-radius: 6px; color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; padding: 0 6px; z-index: 6; pointer-events: none; white-space: nowrap; overflow: hidden; }
+body.dragging, body.dragging * { cursor: grabbing !important; user-select: none; }
