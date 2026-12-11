@@ -8,6 +8,7 @@ const pad = (n) => String(n).padStart(2, '0');
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const fmtMin = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
 const short = (m) => (m % 60 ? `${Math.floor(m / 60)}:${pad(m % 60)}` : `${Math.floor(m / 60)}`);
+const defaultBreak = (len) => (len > 480 ? 60 : len > 360 ? 45 : 0); // 休憩の自動設定(サーバーと同じ規則)
 const fmtHours = (m) => (m / 60).toFixed(m % 60 ? 1 : 0);
 const yen = (n) => '¥' + Number(n).toLocaleString('ja-JP');
 
@@ -279,7 +280,11 @@ async function loadSchedule() {
   state.sch = { from, to, shifts: s.shifts, av: new Map(a.availability.map((x) => [`${x.user_id}|${x.date}`, x])), cov: c.coverage };
 }
 async function pageSchedule(main) { await loadSchedule(); renderSchedule(main); }
-const refreshSchedule = async () => { await loadSchedule(); renderSchedule(state.main); };
+const refreshSchedule = async () => {
+  const w = $('.tl-wrap'); const pos = w ? [w.scrollLeft, w.scrollTop] : null;
+  await loadSchedule(); renderSchedule(state.main);
+  const w2 = $('.tl-wrap'); if (w2 && pos) { w2.scrollLeft = pos[0]; w2.scrollTop = pos[1]; }
+};
 
 function titleOfView() {
   const { mode, date } = state.view;
@@ -307,11 +312,14 @@ function renderSchedule(main) {
         <button class="btn primary" id="b-pub">公開・非公開${drafts ? `(未公開 ${drafts}件)` : ''}</button>` : ''}
       <button class="btn" id="b-print">印刷</button>
     </div>
+    ${mode === 'day' ? dayStripHtml() : ''}
     ${mode === 'day' ? dayHtml() : gridHtml(mode)}
     <div class="legend no-print">
-      ${admin ? `<span><i style="background:var(--brand)"></i>公開済</span><span><i style="background:var(--draft);border:1px dashed #d9a400"></i>未公開(スタッフには非表示)</span>
+      ${admin && mode === 'day' ? `<span><i style="background:var(--brand)"></i>公開済</span><span><i style="background:var(--draft);border:1px dashed #d9a400"></i>未公開</span>
+      <span><i style="background:#aeb7c4"></i>提出された希望(灰色の線)</span><span><i style="background:repeating-linear-gradient(45deg,#e9a3a3,#e9a3a3 3px,#fff 3px,#fff 6px)"></i>出勤不可</span>
+      <span><b>操作:</b> 行の空いている所をドラッグ=シフト作成 / 帯をドラッグ=移動 / 帯の端をドラッグ=長さ変更 / クリック=詳細・削除</span>` : admin ? `<span><i style="background:var(--brand)"></i>公開済</span><span><i style="background:var(--draft);border:1px dashed #d9a400"></i>未公開(スタッフには非表示)</span>
       <span><i style="background:var(--ok)"></i>出勤可</span><span><i style="background:var(--ng)"></i>出勤不可</span><span><i style="background:var(--time)"></i>時間指定</span>
-      <span><i style="background:var(--danger)"></i>必要人数に不足</span><span>セルをクリックしてシフトを編集</span>` : '<span>あなたの行は青く表示されます</span>'}
+      <span><i style="background:var(--danger)"></i>必要人数に不足</span><span><i style="background:#f2c230"></i>必要人数を超過</span><span>行をクリックしてシフトを編集</span>` : '<span>あなたの行は青く表示されます</span>'}
     </div>`;
 
   const sc = $('.scroll', main), th = sc && $('th.today', sc);
@@ -326,10 +334,12 @@ function renderSchedule(main) {
     await refreshSchedule();
   })));
   $$('[data-mode]', main).forEach((b) => (b.onclick = guard(async () => { state.view.mode = b.dataset.mode; await refreshSchedule(); })));
-  $$('[data-day]', main).forEach((el) => (el.onclick = guard(async () => { state.view = { mode: 'day', date: el.dataset.day }; await refreshSchedule(); })));
+  $$('[data-day]', main).forEach((el) => (el.onclick = guard(async () => { state.view = { ...state.view, mode: 'day', date: el.dataset.day }; await refreshSchedule(); })));
+  const so = $('#day-sort', main); if (so) so.onchange = () => { state.view.sort = so.value; renderSchedule(main); };
   $('#b-print', main).onclick = () => window.print();
   if (admin) {
     $$('[data-edit]', main).forEach((el) => (el.onclick = () => openShiftModal(el.dataset.u, el.dataset.d)));
+    if (mode === 'day') bindDayDrag(main);
     $('#b-auto', main).onclick = openAutoModal;
     $('#b-pub', main).onclick = openPublishModal;
   }
@@ -381,50 +391,150 @@ function gridHtml(mode) {
     <tfoot><tr><th class="name">出勤人数</th>${counts}<td></td></tr>${shortRow}</tfoot></table></div>`;
 }
 
+/* ----- 日表示のドラッグ操作(管理者): 空きをドラッグで作成 / 帯をドラッグで移動 / 端をドラッグで長さ変更 / クリックで詳細 ----- */
+const SNAP = 15, MIN_LEN = 30;
+let dragOff = null;
+function bindDayDrag(main) {
+  if (dragOff) { dragOff(); dragOff = null; }
+  const inner = $('.tl-inner', main);
+  if (!inner) return;
+  const lo = Number(inner.dataset.lo), n = Number(inner.dataset.n);
+  const snap = (m) => Math.round(m / SNAP) * SNAP;
+  let st = null;
+
+  const geom = (row) => {
+    const cells = $$('.tl-b', row);
+    const r0 = row.getBoundingClientRect(), a = cells[0].getBoundingClientRect(), z = cells[cells.length - 1].getBoundingClientRect();
+    return { rowLeft: r0.left, left: a.left, width: z.right - a.left };
+  };
+  const minAt = (g, x) => lo + ((x - g.left) / g.width) * n * 30;
+
+  inner.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const row = e.target.closest('[data-row]');
+    if (!row || e.target.closest('.tl-name')) return;
+    const bar = e.target.closest('.tl-bar');
+    const g = geom(row);
+    const uid = row.dataset.u, date = row.dataset.d;
+    st = { row, uid, date, g, touch: e.pointerType === 'touch', moved: false, x0: e.clientX, m0: minAt(g, e.clientX), mode: 'create', cur: null };
+    if (bar) {
+      const sh = state.sch.shifts.find((x) => x.id === Number(bar.dataset.id));
+      st.shift = sh; st.bar = bar;
+      st.mode = e.target.closest('.rz') ? (e.target.closest('.rz').dataset.z === 's' ? 'start' : 'end') : 'move';
+    }
+    if (!st.touch) { e.preventDefault(); }
+  });
+
+  const onMove = (e) => {
+    if (!st || st.touch) return;
+    if (!st.moved && Math.abs(e.clientX - st.x0) < 4) return;
+    if (!st.moved) { st.moved = true; document.body.classList.add('dragging'); st.ghost = document.createElement('div'); st.ghost.className = 'tl-ghost'; st.row.appendChild(st.ghost); st.bar?.classList.add('dim'); }
+    const m = minAt(st.g, e.clientX);
+    let s0, e0;
+    if (st.mode === 'create') { s0 = snap(Math.min(st.m0, m)); e0 = snap(Math.max(st.m0, m)); }
+    else if (st.mode === 'move') { const dlt = snap(m - st.m0); const len = st.shift.end_min - st.shift.start_min; s0 = Math.min(Math.max(0, st.shift.start_min + dlt), 1800 - len); e0 = s0 + len; }
+    else if (st.mode === 'start') { s0 = Math.min(snap(m), st.shift.end_min - MIN_LEN); e0 = st.shift.end_min; }
+    else { s0 = st.shift.start_min; e0 = Math.max(snap(m), st.shift.start_min + MIN_LEN); }
+    s0 = Math.max(0, s0); e0 = Math.min(1800, e0);
+    if (st.mode === 'create' && e0 - s0 < MIN_LEN) e0 = Math.min(1800, s0 + MIN_LEN);
+    st.cur = { s: s0, e: e0 };
+    const px = (min) => st.g.left - st.g.rowLeft + ((min - lo) / (n * 30)) * st.g.width;
+    st.ghost.style.left = `${px(s0)}px`; st.ghost.style.width = `${px(e0) - px(s0)}px`;
+    st.ghost.textContent = `${fmtMin(s0)}–${fmtMin(e0)}`;
+  };
+  window.addEventListener('pointermove', onMove);
+
+  const end = async (e) => {
+    if (!st) return;
+    const d = st; st = null;
+    document.body.classList.remove('dragging');
+    d.ghost?.remove(); d.bar?.classList.remove('dim');
+    if (!d.moved || !d.cur) { if (e.type === 'pointerup') openShiftModal(d.uid, d.date); return; }
+    if (e.type === 'pointercancel') return;
+    const { s: s0, e: e0 } = d.cur;
+    try {
+      if (d.mode === 'create') {
+        await api('/shifts', { method: 'POST', body: { user_id: d.uid, date: d.date, start_min: s0, end_min: e0, published: false } });
+      } else {
+        const sh = d.shift;
+        if (s0 === sh.start_min && e0 === sh.end_min) return;
+        const len = e0 - s0;
+        await api(`/shifts/${sh.id}`, { method: 'PUT', body: { user_id: sh.user_id, date: sh.date, start_min: s0, end_min: e0, note: sh.note, break_min: sh.break_min < len ? sh.break_min : defaultBreak(len) } });
+      }
+    } catch (err) { toast(err.message, true); }
+    await refreshSchedule();
+  };
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+  dragOff = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end); };
+}
+
+// 日表示の上に出す「その週の曜日ボタン」と並び替え
+function dayStripHtml() {
+  const d = state.view.date, ws = weekStart(d);
+  const names = ['月', '火', '水', '木', '金', '土', '日'];
+  const btns = names.map((nm, i) => { const x = dateAdd(ws, i); return `<button class="day-btn${x === d ? ' on' : ''}${i === 5 ? ' sat' : i === 6 ? ' sun' : ''}" data-day="${x}">${nm}<small>${+x.slice(5, 7)}/${+x.slice(8)}</small></button>`; }).join('');
+  return `<div class="daystrip no-print">${btns}<span class="spacer"></span><label class="small muted">並び順 <select id="day-sort"><option value="in"${(state.view.sort || 'in') === 'in' ? ' selected' : ''}>出勤時刻順</option><option value="name"${state.view.sort === 'name' ? ' selected' : ''}>名前順</option></select></label></div>`;
+}
+
+// 日表示: 行=スタッフ、横=時間(ガントチャート)。下に時間帯ごとの人数グラフ(青=配置、赤=不足、黄=超過)
 function dayHtml() {
   const admin = isAdmin();
   const d = state.view.date;
-  const users = scheduleUsers();
+  const sort = state.view.sort || 'in';
   const shifts = state.sch.shifts.filter((s) => s.date === d);
+  const firstStart = (u) => Math.min(...shifts.filter((s) => s.user_id === u.id).map((s) => s.start_min), Infinity);
+  const users = scheduleUsers().slice().sort((x, y) => (sort === 'in' ? (firstStart(x) - firstStart(y) || 0) : 0) || x.name.localeCompare(y.name, 'ja'));
   const cov = state.sch.cov[d];
   let lo = 9 * 60, hi = 22 * 60;
   for (const s of shifts) { lo = Math.min(lo, s.start_min); hi = Math.max(hi, s.end_min); }
   if (cov) cov.req.forEach((r, i) => { if (r > 0) { lo = Math.min(lo, i * 30); hi = Math.max(hi, (i + 1) * 30); } });
+  if (admin) for (const u of users) { const a = state.sch.av.get(`${u.id}|${d}`); if (a?.status === 'time') { lo = Math.min(lo, a.start_min); hi = Math.max(hi, a.end_min); } }
   lo = Math.floor(lo / 60) * 60; hi = Math.ceil(hi / 60) * 60;
   const n = (hi - lo) / 30;
   const style = `grid-template-columns:150px repeat(${n}, minmax(26px, 1fr))`;
   const haveArr = Array.from({ length: n }, (_, i) => shifts.filter((s) => s.start_min < lo + (i + 1) * 30 && s.end_min > lo + i * 30).length);
   const reqArr = Array.from({ length: n }, (_, i) => (cov ? cov.req[(lo + i * 30) / 30] : 0));
+  const hasReq = admin && reqArr.some((x) => x > 0);
 
-  const hours = Array.from({ length: (hi - lo) / 60 }, (_, i) => `<div class="tl-hour" style="grid-column:${2 + i * 2} / span 2">${(lo / 60 + i)}:00</div>`).join('');
-  let html = `<div class="tl-wrap"><div class="tl-inner">
-    <div class="tl-row head" style="${style}"><div class="tl-name">スタッフ</div>${hours}</div>`;
-  if (admin && reqArr.some((x) => x > 0)) {
-    html += `<div class="tl-row sum" style="${style}"><div class="tl-name">必要人数</div>${reqArr.map((r, i) => `<div class="tl-num" style="grid-column:${2 + i}">${r || ''}</div>`).join('')}</div>`;
-  }
-  html += `<div class="tl-row sum" style="${style}"><div class="tl-name">配置人数</div>${haveArr.map((h, i) => {
-    const short_ = h < reqArr[i];
-    return `<div class="tl-num${short_ ? ' short' : ''}" style="grid-column:${2 + i}">${h || (short_ ? '0' : '')}</div>`;
-  }).join('')}</div>`;
+  const hours = Array.from({ length: (hi - lo) / 60 }, (_, i) => `<div class="tl-hour" style="grid-column:${2 + i * 2} / span 2">${(lo / 60 + i)}</div>`).join('');
+  let html = `<div class="tl-wrap"><div class="tl-inner" data-lo="${lo}" data-n="${n}">
+    <div class="tl-row head" style="${style}"><div class="tl-name"><span>スタッフ(${users.length}人)</span></div>${hours}</div>`;
 
   for (const u of users) {
     const mine = shifts.filter((s) => s.user_id === u.id);
     const a = admin ? state.sch.av.get(`${u.id}|${d}`) : null;
-    const mins = mine.reduce((t, s) => t + s.end_min - s.start_min - s.break_min, 0);
-    const blocks = Array.from({ length: n }, (_, i) => {
-      const t = lo + i * 30;
-      let c = '';
-      if (a) c = a.status === 'ng' ? ' av-ng' : a.status === 'ok' ? ' av-ok' : (t >= a.start_min && t + 30 <= a.end_min ? ' av-ok' : '');
-      return `<div class="tl-b${t % 60 === 0 ? ' h' : ''}${c}" style="grid-column:${2 + i}"></div>`;
+    const mins = mine.reduce((t, x) => t + x.end_min - x.start_min - x.break_min, 0);
+    const blocks = Array.from({ length: n }, (_, i) => `<div class="tl-b${(lo + i * 30) % 60 === 0 ? ' h' : ''}" style="grid-column:${2 + i}"></div>`).join('');
+    // 提出された希望シフトを灰色の線で表示(その上にシフトを引く)
+    let avBar = '';
+    if (a) {
+      const as = a.status === 'time' ? Math.max(a.start_min, lo) : lo, ae = a.status === 'time' ? Math.min(a.end_min, hi) : hi;
+      const label = a.status === 'ok' ? '希望: いつでも可' : a.status === 'ng' ? '希望: 出勤不可' : `希望: ${fmtMin(a.start_min)}〜${fmtMin(a.end_min)}`;
+      if (ae > as) avBar = `<div class="tl-av ${a.status}" style="grid-column:${2 + Math.floor((as - lo) / 30)} / ${2 + Math.ceil((ae - lo) / 30)}" title="${label}${a.note ? ' / ' + esc(a.note) : ''}"></div>`;
+    }
+    const bars = mine.map((x) => {
+      const c1 = 2 + Math.floor((x.start_min - lo) / 30), c2 = 2 + Math.ceil((x.end_min - lo) / 30);
+      return `<div class="tl-bar${x.published ? '' : ' draft'}" data-id="${x.id}" style="grid-column:${c1} / ${c2}" title="${fmtMin(x.start_min)}–${fmtMin(x.end_min)} 休憩${x.break_min}分${x.note ? ' ' + esc(x.note) : ''}">${admin ? '<i class="rz" data-z="s"></i>' : ''}<span class="lbl">${fmtMin(x.start_min)}–${fmtMin(x.end_min)}${x.note ? ' ' + esc(x.note) : ''}</span>${admin ? '<i class="rz r" data-z="e"></i>' : ''}</div>`;
     }).join('');
-    const bars = mine.map((s) => {
-      const c1 = 2 + Math.floor((s.start_min - lo) / 30), c2 = 2 + Math.ceil((s.end_min - lo) / 30);
-      return `<div class="tl-bar${s.published ? '' : ' draft'}" style="grid-column:${c1} / ${c2}" title="休憩${s.break_min}分">${fmtMin(s.start_min)}–${fmtMin(s.end_min)}${s.note ? ' ' + esc(s.note) : ''}</div>`;
-    }).join('');
-    html += `<div class="tl-row${u.id === state.me.id ? ' me' : ''}" style="${style};${admin ? 'cursor:pointer' : ''}" ${admin ? `data-edit data-u="${u.id}" data-d="${d}"` : ''}>
-      <div class="tl-name"><span>${esc(u.name)}</span><span class="small muted">${mins ? fmtHours(mins) + 'h' : ''}</span></div>${blocks}${bars}</div>`;
+    html += `<div class="tl-row person${u.id === state.me.id ? ' me' : ''}" style="${style}" ${admin ? `data-row data-u="${u.id}" data-d="${d}"` : ''}>
+      <div class="tl-name"><span>${esc(u.name)}</span><span class="small muted">${mins ? fmtHours(mins) + 'h' : ''}</span></div>${blocks}${avBar}${bars}</div>`;
   }
-  return html + '</div></div>';
+
+  // 下部(スクロールしても見えたまま): 人数グラフと人数の表
+  const placed = haveArr.map((h, i) => (hasReq ? Math.min(h, reqArr[i]) : h));
+  const over = haveArr.map((h, i) => (hasReq ? Math.max(0, h - reqArr[i]) : 0));
+  const short = haveArr.map((h, i) => (hasReq ? Math.max(0, reqArr[i] - h) : 0));
+  const maxY = Math.max(2, ...haveArr.map((h, i) => Math.max(h, reqArr[i]))) ;
+  const seg = (v, cls) => (v ? `<div class="${cls}" style="height:${(v / maxY) * 100}%"></div>` : '');
+  const cols = haveArr.map((h, i) => `<div class="tl-col" style="grid-column:${2 + i}" title="${fmtMin(lo + i * 30)}〜 配置${h}人${hasReq ? ` / 必要${reqArr[i]}人` : ''}">${seg(placed[i], 'seg-ok')}${seg(over[i], 'seg-over')}${seg(short[i], 'seg-short')}</div>`).join('');
+  html += `<div class="tl-foot">
+    <div class="tl-row chart" style="${style}"><div class="tl-name"><span>人数</span><span class="small muted">最大${maxY}</span></div>
+      <div class="tl-grid" style="grid-column:2 / span ${n};grid-row:1;background-size:100% calc(100% / ${maxY})"></div>${cols}</div>`;
+  if (hasReq) html += `<div class="tl-row sum" style="${style}"><div class="tl-name">必要人数</div>${reqArr.map((r, i) => `<div class="tl-num" style="grid-column:${2 + i}">${r || ''}</div>`).join('')}</div>`;
+  html += `<div class="tl-row sum" style="${style}"><div class="tl-name">配置人数</div>${haveArr.map((h, i) => `<div class="tl-num" style="grid-column:${2 + i}">${h || ''}</div>`).join('')}</div>`;
+  if (hasReq) html += `<div class="tl-row sum" style="${style}"><div class="tl-name">不足人数</div>${short.map((v, i) => `<div class="tl-num${v ? ' short' : ''}" style="grid-column:${2 + i}">${v || ''}</div>`).join('')}</div>`;
+  return html + '</div></div></div>';
 }
 
 /* ----- シフト編集モーダル(管理者) ----- */
