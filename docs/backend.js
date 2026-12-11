@@ -108,7 +108,7 @@ async function loadUsersFull() {
   const priv = new Map(ok(pr).map((x) => [x.user_id, x]));
   return ok(ps).map((p) => {
     const x = priv.get(p.user_id) || {};
-    return { id: p.user_id, name: p.name, role: p.role, in_shift: p.in_shift, active: p.active, email: x.email || '', hourly_wage: x.hourly_wage ?? 0, max_hours_week: x.max_hours_week ?? null };
+    return { id: p.user_id, name: p.name, role: p.role, in_shift: p.in_shift, active: p.active, has_account: p.has_account !== false, email: x.email || '', hourly_wage: x.hourly_wage ?? 0, max_hours_week: x.max_hours_week ?? null };
   });
 }
 
@@ -218,6 +218,25 @@ route('GET', /^\/users$/, async () => {
   if (isAdmin()) return { users: await loadUsersFull() };
   const ps = ok(await sb.from('members').select('user_id,name,in_shift,active').eq('workspace_id', wsId).order('created_at'));
   return { users: ps.filter((u) => u.active && u.in_shift).map((u) => ({ id: u.user_id, name: u.name, in_shift: u.in_shift, active: u.active })) };
+});
+
+// 名前だけのスタッフ(アカウント・メールなし)を追加。希望シフトは管理者が代理で入力する
+route('POST', /^\/guests$/, async ({ body }) => {
+  needAdmin();
+  const name = text(body.name, 50);
+  const wage = body.hourly_wage === undefined || body.hourly_wage === '' ? 1100 : int(body.hourly_wage);
+  const max = body.max_hours_week === null || body.max_hours_week === '' || body.max_hours_week === undefined ? null : Number(body.max_hours_week);
+  if (!name) throw bad('名前を入力してください');
+  if (!(wage >= 0 && wage <= 100000)) throw bad('時給は0〜100000の整数で入力してください');
+  if (max !== null && !(max > 0 && max <= 168)) throw bad('週の上限時間が正しくありません');
+  const id = ok(await sb.rpc('add_guest_member', { p_ws: wsId, p_name: name, p_wage: wage, p_max: max }));
+  return { id };
+});
+
+route('DELETE', /^\/users\/([0-9a-f-]+)$/, async ({ params }) => {
+  needAdmin();
+  ok(await sb.rpc('delete_guest_member', { p_ws: wsId, p_user: params[0] }));
+  return { ok: true };
 });
 
 route('PUT', /^\/users\/([0-9a-f-]+)$/, async ({ params, body }) => {
