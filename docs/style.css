@@ -188,3 +188,4 @@ tfoot td, tfoot th { background: #fafbfd; font-size: 12px; padding: 3px 2px; }
 .rz.r { left: auto; right: 0; }
 .tl-ghost { position: absolute; top: 5px; height: 24px; background: rgba(37,99,235,.55); border: 2px solid var(--brand); border-radius: 6px; color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; padding: 0 6px; z-index: 6; pointer-events: none; white-space: nowrap; overflow: hidden; }
 body.dragging, body.dragging * { cursor: grabbing !important; user-select: none; }
+#av-times.hide { display: none; }
